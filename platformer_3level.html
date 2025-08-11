@@ -1,0 +1,732 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<title>Skybound — A 3-Level Platformer (Mobile-ready)</title>
+<meta name="description" content="Small high-quality platformer demo — 3 levels, mobile touch controls, particles, parallax. Save as a single HTML file.">
+<style>
+  :root{--bg1:#87ceeb;--bg2:#a0d8ff;--panel:#0b1220;--accent:#ffd66b}
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial;background:linear-gradient(180deg,var(--bg2),var(--bg1));-webkit-user-select:none;user-select:none;overflow:hidden}
+  #gameWrap{width:100%;height:100%;display:flex;align-items:center;justify-content:center}
+  canvas{display:block;background:transparent}
+  #ui{
+    position:fixed;left:12px;right:12px;top:12px;display:flex;justify-content:space-between;align-items:center;z-index:60;pointer-events:none;
+  }
+  .panel{background:rgba(6,12,20,0.5);backdrop-filter:blur(4px);color:#fff;padding:8px 10px;border-radius:10px;font-weight:700;pointer-events:auto}
+  #controls{position:fixed;left:0;right:0;bottom:10px;display:flex;justify-content:space-between;align-items:end;padding:12px;z-index:60;pointer-events:none}
+  .stick{width:120px;height:120px;border-radius:999px;background:rgba(255,255,255,0.04);display:flex;align-items:center;justify-content:center;pointer-events:auto;touch-action:none}
+  .btnJump{width:84px;height:84px;border-radius:999px;background:linear-gradient(180deg,#ffb86b,#ff8b3d);display:flex;align-items:center;justify-content:center;font-weight:900;pointer-events:auto}
+  .help{position:fixed;left:12px;bottom:12px;color:rgba(0,0,0,0.5);font-size:12px;z-index:60}
+  #startOverlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,rgba(0,0,0,0.45),rgba(0,0,0,0.55));z-index:80}
+  #startCard{background:#071426;padding:18px;border-radius:14px;color:#fff;text-align:center;max-width:90%}
+  button.uiBtn{background:linear-gradient(180deg,#0f2740,#0a2140);border:1px solid rgba(255,255,255,0.03);padding:10px 12px;border-radius:10px;color:#fff;font-weight:700;pointer-events:auto}
+  #msg{position:fixed;left:50%;top:48%;transform:translate(-50%,-50%);padding:10px 14px;background:rgba(6,12,20,0.8);color:#fff;border-radius:10px;z-index:80;display:none}
+  @media (max-width:520px){
+    .stick{width:90px;height:90px}
+    .btnJump{width:72px;height:72px}
+  }
+</style>
+</head>
+<body>
+<div id="gameWrap"></div>
+
+<div id="ui">
+  <div class="panel" id="hudLeft">Level <span id="levelNum">1</span> • Lives <span id="lives">3</span></div>
+  <div class="panel" id="hudCenter">Time <span id="time">0</span>s</div>
+  <div class="panel" id="hudRight">Score <span id="score">0</span></div>
+</div>
+
+<div id="controls" aria-hidden="false">
+  <div style="display:flex;gap:12px;align-items:end;pointer-events:auto;padding-left:12px;">
+    <div id="leftStick" class="stick" role="button" aria-label="Move left/right"></div>
+  </div>
+  <div style="display:flex;gap:12px;align-items:end;pointer-events:auto;padding-right:12px;">
+    <div id="jumpBtn" class="btnJump" role="button" aria-label="Jump">JUMP</div>
+  </div>
+</div>
+
+<div id="startOverlay">
+  <div id="startCard">
+    <h2 style="margin:0 0 8px 0">Skybound — Platformer Demo</h2>
+    <p style="margin:0 0 12px 0;color:#bcd;">Tap START to enable audio & begin. Controls: left/right touch on left circle, jump on right button.</p>
+    <div style="display:flex;gap:8px;justify-content:center">
+      <button id="startBtn" class="uiBtn">START</button>
+      <button id="noAudioBtn" class="uiBtn">START (no audio)</button>
+    </div>
+  </div>
+</div>
+
+<div id="msg"></div>
+
+<script>
+/* Skybound — Single-file platformer
+   - Tile-based levels (3 levels)
+   - Mobile touch controls & keyboard
+   - Simple enemy, collectibles, finish flag
+   - Parallax background, particle effects, simple WebAudio SFX
+   - Save as platformer_3level.html and open in browser/mobile
+*/
+
+// ==== CONFIG ====
+const WIDTH = Math.min(window.innerWidth, 960);
+const HEIGHT = Math.min(window.innerHeight, 720);
+const DPR = Math.min(2, window.devicePixelRatio || 1);
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d', {alpha:true});
+canvas.width = Math.round(WIDTH * DPR);
+canvas.height = Math.round(HEIGHT * DPR);
+canvas.style.width = WIDTH + 'px';
+canvas.style.height = HEIGHT + 'px';
+ctx.setTransform(DPR,0,0,DPR,0,0);
+document.getElementById('gameWrap').appendChild(canvas);
+
+let audioCtx, masterGain;
+let soundsEnabled = false;
+
+// Game state
+let levelIndex = 0;
+let score = 0;
+let lives = 3;
+let levelStartTime = 0;
+let running = false;
+let paused = false;
+
+// Basic physics constants
+const GRAVITY = 1600; // px/s^2
+const FRICTION = 0.9;
+const GROUND_FRICTION = 0.6;
+
+// Player
+const player = {
+  x: 100, y: 0, w: 36, h: 48,
+  vx: 0, vy: 0,
+  speed: 380,
+  jumpSpeed: 540,
+  onGround: false,
+  facing: 1,
+  animTime: 0,
+  invuln: 0 // seconds
+};
+
+// Camera
+const cam = { x: 0, y: 0, w: WIDTH, h: HEIGHT, shake:0 };
+
+// Particle system (array of particles)
+const particles = [];
+
+// Tile size
+const TILE = 48;
+
+// Level definitions (arrays of strings). Each char = tile:
+// '.' empty, '#' solid, 'C' coin, 'E' enemy spawn, 'F' finish, 'S' player start, '-' platform (semi-solid)
+const LEVELS = [
+  // Level 1 - easy
+  [
+    "........................................................",
+    "........................................................",
+    "........................................................",
+    "........................................................",
+    "........................................................",
+    "...................C....................................",
+    "..........#####.........................................",
+    ".............................................C..........",
+    "......S................................#####............",
+    "#########################..............#######.....F...."
+  ],
+  // Level 2 - medium with gaps, enemies
+  [
+    "........................................................",
+    "........................................................",
+    "...................................C....................",
+    "........................................................",
+    "......C...........###.................E..................",
+    "............#####...........................C..........",
+    "...................................###..................",
+    "......S.................C..............###..............",
+    "........#####..............E..................###......",
+    "###############################....##############...F.."
+  ],
+  // Level 3 - trickier platforms
+  [
+    "........................................................",
+    "..................................C.....................",
+    "....................###.................................",
+    "...............C.............E...............C.........",
+    "...........#####...............#####....................",
+    "..............E.............C..........E...............",
+    "...S......###...........####...............###..........",
+    "...............#####...................#####...........",
+    "....C................E......................C........F.",
+    "########################################################"
+  ]
+];
+
+// computed per-level data
+let levelData = null;
+
+// enemies list
+let enemies = [];
+
+// coins list (x,y)
+let coins = [];
+
+// finish flag
+let finish = null;
+
+// responsive perf: limit particle count on small devices
+const MAX_PARTICLES = (window.innerWidth < 520) ? 60 : 160;
+
+// ===== Utility =====
+function px(n){ return Math.round(n); }
+function clamp(v,a,b){ return Math.max(a,Math.min(b,v)); }
+function rand(a,b){ return a + Math.random()*(b-a); }
+function now(){ return performance.now()/1000; }
+
+// ==== Audio (tiny procedural SFX) ====
+function initAudio(){
+  if(audioCtx) return;
+  audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+  masterGain = audioCtx.createGain(); masterGain.gain.value = 0.9;
+  masterGain.connect(audioCtx.destination);
+  soundsEnabled = true;
+}
+
+function beep(freq=440,duration=0.08, type='sine', gain=0.12){
+  if(!soundsEnabled) return;
+  const t0 = audioCtx.currentTime;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t0);
+  g.gain.setValueAtTime(gain, t0);
+  g.gain.exponentialRampToValueAtTime(0.001, t0+duration);
+  o.connect(g); g.connect(masterGain);
+  o.start(t0); o.stop(t0+duration+0.02);
+}
+
+// ==== Level loader ====
+function loadLevel(index){
+  levelIndex = index;
+  const raw = LEVELS[index];
+  const h = raw.length;
+  const w = raw[0].length;
+  levelData = { w: w, h: h, tiles: raw };
+  // reset
+  enemies = [];
+  coins = [];
+  finish = null;
+  player.vx = player.vy = 0;
+  player.invuln = 0;
+  // parse tiles
+  for(let r=0;r<h;r++){
+    for(let c=0;c<w;c++){
+      const ch = raw[r][c];
+      const x = c*TILE, y = r*TILE;
+      if(ch === 'S'){
+        player.x = x + (TILE - player.w)/2;
+        player.y = y + (TILE - player.h);
+      } else if(ch === 'C'){
+        coins.push({x:x + TILE/2, y:y + TILE/2, collected:false});
+      } else if(ch === 'E'){
+        enemies.push({x:x + (TILE-36)/2, y:y + (TILE-36), w:36, h:36, dir:1, speed:80, alive:true});
+      } else if(ch === 'F'){
+        finish = {x:x + TILE/2, y:y + TILE/2};
+      }
+    }
+  }
+  levelStartTime = now();
+  document.getElementById('levelNum').innerText = index+1;
+  document.getElementById('score').innerText = score;
+  document.getElementById('lives').innerText = lives;
+  document.getElementById('time').innerText = '0';
+  playText(`Level ${index+1}`, 0.06);
+}
+
+// ==== Collision helpers ====
+function tileAt(px,py){
+  const c = Math.floor(px / TILE);
+  const r = Math.floor(py / TILE);
+  if(r < 0 || r >= levelData.h || c < 0 || c >= levelData.w) return '#';
+  return levelData.tiles[r][c];
+}
+
+function rectIntersectsTile(rx,ry,rw,rh, tileX, tileY){
+  return !(rx + rw <= tileX || rx >= tileX + TILE || ry + rh <= tileY || ry >= tileY + TILE);
+}
+
+// ==== Physics step ====
+function physics(dt){
+  // apply gravity
+  player.vy += GRAVITY * dt;
+  // integrate
+  player.x += player.vx * dt;
+  player.y += player.vy * dt;
+
+  // simple tile collision resolution (AABB against grid)
+  // check surrounding tiles
+  const minC = Math.floor((player.x-2)/TILE);
+  const maxC = Math.floor((player.x + player.w+2)/TILE);
+  const minR = Math.floor((player.y-2)/TILE);
+  const maxR = Math.floor((player.y + player.h+2)/TILE);
+
+  player.onGround = false;
+  for(let r=minR;r<=maxR;r++){
+    for(let c=minC;c<=maxC;c++){
+      const ch = (r<0||r>=levelData.h||c<0||c>=levelData.w) ? '#' : levelData.tiles[r][c];
+      if(ch === '.' || ch === 'C' || ch==='F' || ch==='S') continue;
+      // treat '-' as one-way platform (only block when coming from above)
+      const tx = c*TILE, ty = r*TILE;
+      if(rectIntersectsTile(player.x,player.y,player.w,player.h, tx,ty)){
+        // determine penetration
+        const px = (player.x + player.w/2) - (tx + TILE/2);
+        const py = (player.y + player.h/2) - (ty + TILE/2);
+        const overlapX = (player.w/2 + TILE/2) - Math.abs(px);
+        const overlapY = (player.h/2 + TILE/2) - Math.abs(py);
+        if(overlapX < overlapY){
+          // push in x
+          if(px > 0) player.x += overlapX + 0.01; else player.x -= overlapX + 0.01;
+          player.vx = 0;
+        } else {
+          // push in y
+          if(py > 0){
+            player.y += overlapY + 0.01;
+            player.vy = Math.max(0, player.vy);
+          } else {
+            // landed on top
+            player.y -= overlapY + 0.01;
+            player.vy = 0;
+            player.onGround = true;
+          }
+        }
+      }
+    }
+  }
+
+  // clamp world bounds left/top
+  player.x = Math.max(0, player.x);
+
+  // enemy AI simple patrol
+  enemies.forEach(e=>{
+    if(!e.alive) return;
+    e.x += e.dir * e.speed * dt;
+    // if collides tile ahead, flip
+    const frontX = e.dir > 0 ? e.x + e.w + 2 : e.x - 2;
+    const underFront = tileAt(frontX, e.y + e.h + 2);
+    if(underFront === '.' || underFront === 'C' || underFront === 'S' || underFront === 'F'){
+      e.dir *= -1;
+    }
+    // keep inside tile-blocks (simple)
+    // check collision with solid tile
+    const leftTile = tileAt(e.x, e.y + e.h + 1);
+    // fix if falls off
+    if(tileAt(e.x + e.w/2, e.y + e.h + 10) === '#') { /* ok */ } // grounded
+  });
+
+  // collisions: player with enemies (AABB)
+  enemies.forEach(e=>{
+    if(!e.alive) return;
+    if(player.invuln > 0) return;
+    if(player.x < e.x + e.w && player.x + player.w > e.x && player.y < e.y + e.h && player.y + player.h > e.y){
+      // player hits enemy from above?
+      if(player.vy > 100 && (player.y + player.h - e.y) < 18){
+        // stomp
+        e.alive = false;
+        score += 150;
+        spawnParticles(player.x + player.w/2, player.y + player.h/2, 16, '#ffdd57');
+        player.vy = -260;
+        beep(720,0.06,'square',0.08);
+      } else {
+        // take damage
+        player.invuln = 1.2;
+        lives -= 1;
+        document.getElementById('lives').innerText = lives;
+        cam.shake = 8;
+        playText('Ouch', 0.04);
+        beep(120,0.18,'sawtooth',0.12);
+        if(lives <= 0) {
+          // game over: restart level with full lives after short message
+          showMessage('Game Over — Restarting level', 1500);
+          setTimeout(()=>{ lives = 3; document.getElementById('lives').innerText = lives; score = 0; loadLevel(levelIndex); }, 1600);
+        }
+      }
+    }
+  });
+
+  // coins collection
+  coins.forEach(c=>{
+    if(c.collected) return;
+    const cx = c.x - 8, cy = c.y - 8, cw=16,ch=16;
+    if(player.x < cx + cw && player.x + player.w > cx && player.y < cy + ch && player.y + player.h > cy){
+      c.collected = true;
+      score += 50;
+      document.getElementById('score').innerText = score;
+      spawnParticles(c.x, c.y, 10, '#ffd66b');
+      beep(880,0.06,'sine',0.06);
+    }
+  });
+
+  // finish check
+  if(finish){
+    const fx = finish.x - 12, fy = finish.y - 24, fw=24, fh=48;
+    if(player.x < fx + fw && player.x + player.w > fx && player.y < fy + fh && player.y + player.h > fy){
+      // level complete
+      playText('Level Complete', 0.06);
+      beep(1200,0.12,'triangle',0.12);
+      // advance after short delay
+      running = false;
+      setTimeout(()=>{
+        if(levelIndex + 1 < LEVELS.length){
+          loadLevel(levelIndex + 1);
+          running = true;
+        } else {
+          showMessage('You beat all levels! Restarting from Level 1', 2000);
+          setTimeout(()=>{ score = 0; loadLevel(0); running = true; }, 2000);
+        }
+      }, 900);
+    }
+  }
+
+  // invuln timer
+  if(player.invuln > 0) player.invuln = Math.max(0, player.invuln - dt);
+}
+
+// ==== Rendering ====
+function worldToScreen(wx, wy){
+  return {x: Math.round(wx - cam.x + WIDTH/2 - player.w/2), y: Math.round(wy - cam.y + HEIGHT/2 - player.h/2)};
+}
+
+function draw(){
+  // clear with sky gradient (parallax handled separately)
+  ctx.clearRect(0,0,WIDTH,HEIGHT);
+
+  // draw parallax background
+  drawParallax();
+
+  // translate for camera
+  ctx.save();
+  const cx = player.x + player.w/2;
+  const cy = player.y + player.h/2;
+  cam.x += ((cx - cam.x) - cam.x) * 0.06; // smoothing (note: slight oddness; we'll instead compute target)
+  // Better camera: center on player with soft follow
+  const targetX = player.x + player.w/2 - WIDTH/2;
+  const targetY = player.y + player.h/2 - HEIGHT/2;
+  cam.x += (targetX - cam.x) * 0.12;
+  cam.y += (targetY - cam.y) * 0.12;
+  // clamp camera to world bounds
+  const worldW = levelData.w * TILE;
+  const worldH = levelData.h * TILE;
+  cam.x = clamp(cam.x, 0, Math.max(0, worldW - WIDTH));
+  cam.y = clamp(cam.y, 0, Math.max(0, worldH - HEIGHT));
+
+  // camera shake
+  let shakeX = 0, shakeY = 0;
+  if(cam.shake > 0){
+    shakeX = rand(-cam.shake, cam.shake);
+    shakeY = rand(-cam.shake, cam.shake);
+    cam.shake = Math.max(0, cam.shake - 60 * (1/60));
+  }
+  ctx.translate(-cam.x + shakeX, -cam.y + shakeY);
+
+  // draw tiles
+  for(let r=0;r<levelData.h;r++){
+    for(let c=0;c<levelData.w;c++){
+      const ch = levelData.tiles[r][c];
+      const tx = c*TILE, ty = r*TILE;
+      if(ch === '#'){
+        // solid block
+        ctx.fillStyle = '#2b3a4f';
+        roundRect(ctx, tx+1, ty+1, TILE-2, TILE-2, 6, true, false);
+        // top highlight
+        ctx.fillStyle = '#3a4b62';
+        ctx.fillRect(tx+2, ty+2, TILE-4, 8);
+      } else if(ch === '-'){
+        ctx.fillStyle = '#2e3b50'; ctx.fillRect(tx+2, ty+TILE-8, TILE-4, 6);
+      } else if(ch === 'C'){
+        // coin: will draw separately
+      } else if(ch === 'F'){
+        // finish tile: flag drawn later
+      }
+    }
+  }
+
+  // draw coins
+  coins.forEach(c=>{
+    if(c.collected) return;
+    ctx.save();
+    ctx.translate(c.x-8, c.y-8);
+    const t = now()*6;
+    ctx.fillStyle = '#ffd66b';
+    ctx.beginPath(); ctx.ellipse(8,8,8 + Math.sin(t)*1.2,8,0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#fff8'; ctx.fillRect(10,4,3,3);
+    ctx.restore();
+  });
+
+  // draw enemies
+  enemies.forEach(e=>{
+    if(!e.alive) return;
+    ctx.fillStyle = '#ff7b7b';
+    roundRect(ctx, e.x, e.y, e.w, e.h, 6, true, false);
+    // eyes
+    ctx.fillStyle = '#000'; ctx.fillRect(e.x + 8, e.y + 10, 6, 6); ctx.fillRect(e.x + e.w - 14, e.y + 10, 6, 6);
+  });
+
+  // draw finish flag
+  if(finish){
+    ctx.save();
+    const fx = finish.x - 8, fy = finish.y - 24;
+    ctx.fillStyle = '#222';
+    ctx.fillRect(fx-6, fy, 4, 48);
+    ctx.fillStyle = '#ff6b6b';
+    ctx.beginPath(); ctx.moveTo(fx-2, fy+4); ctx.lineTo(fx+18, fy+12); ctx.lineTo(fx-2, fy+20); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  // draw player (simple vector sprite)
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  // blinking when invuln
+  if(player.invuln > 0){
+    const alpha = (Math.floor(now()*10)%2) ? 0.5 : 1;
+    ctx.globalAlpha = alpha;
+  }
+  // body
+  ctx.fillStyle = '#ffffff';
+  roundRect(ctx, 0, 0, player.w, player.h, 6, true, false);
+  // eyes & mouth
+  ctx.fillStyle = '#091827';
+  ctx.fillRect(8,12,8,8); ctx.fillRect( player.w-16,12,8,8);
+  // mouth changes when falling or jumping
+  if(!player.onGround) {
+    ctx.fillRect( (player.w-12)/2, player.h-18, 12, 6 );
+  } else {
+    ctx.fillRect( (player.w-14)/2, player.h-16, 14, 4 );
+  }
+  ctx.restore();
+
+  // overlay HUD elements / vignette
+  ctx.restore();
+
+  // draw screen-space particles
+  drawParticles();
+
+  // small vignette
+  ctx.fillStyle = 'rgba(0,0,0,0.06)';
+  ctx.fillRect(0,0,WIDTH,16);
+  ctx.fillRect(0,HEIGHT-16,WIDTH,16);
+
+  // debug: none
+}
+
+// draw parallax background
+function drawParallax(){
+  // clear background
+  ctx.save();
+  // sky gradient
+  const g = ctx.createLinearGradient(0,0,0,HEIGHT);
+  g.addColorStop(0,'#aee7ff'); g.addColorStop(1,'#7ec0ea');
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,WIDTH,HEIGHT);
+
+  // far clouds (move slowly with camera)
+  const cx = -cam.x * 0.2;
+  ctx.fillStyle = '#ffffff33';
+  for(let i=0;i<6;i++){
+    const x = (i*260 + cx*0.5) % (WIDTH*2) - 200;
+    const y = 80 + (i%3)*40;
+    ellipse(ctx, x, y, 80, 26, '#ffffff44');
+    ellipse(ctx, x+60, y+8, 60, 22, '#ffffff33');
+  }
+  ctx.restore();
+}
+
+// ==== Particles ====
+function spawnParticles(x,y,n,color){
+  const max = Math.min(n, MAX_PARTICLES);
+  for(let i=0;i<max;i++){
+    particles.push({
+      x: x + rand(-8,8),
+      y: y + rand(-8,8),
+      vx: rand(-160,160),
+      vy: rand(-280,-40),
+      life: rand(0.5,1.1),
+      age: 0,
+      color: color
+    });
+  }
+}
+
+function drawParticles(){
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for(let i=particles.length-1;i>=0;i--){
+    const p = particles[i];
+    p.age += 1/60;
+    if(p.age > p.life){
+      particles.splice(i,1);
+      continue;
+    }
+    const t = p.age / p.life;
+    const x = p.x + p.vx * t;
+    const y = p.y + p.vy * t + 0.5 * GRAVITY * t * t * 0.00012;
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = 1 - t;
+    ctx.beginPath(); ctx.arc(x - cam.x + WIDTH/2 - player.w/2, y - cam.y + HEIGHT/2 - player.h/2, 3*(1-t), 0, Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ==== Input ====
+// touch left/right via leftStick region; simple division: left half => left, right half => right
+let touchState = {left:false,right:false,jump:false};
+const leftStick = document.getElementById('leftStick');
+const jumpBtn = document.getElementById('jumpBtn');
+
+// pointer events for left stick
+leftStick.addEventListener('pointerdown', e => { e.preventDefault(); leftStick.setPointerCapture(e.pointerId); handlePointerMove(e); });
+leftStick.addEventListener('pointermove', e => { if(e.pressure>0) handlePointerMove(e); });
+leftStick.addEventListener('pointerup', e => { touchState.left=false; touchState.right=false; });
+leftStick.addEventListener('pointercancel', e => { touchState.left=false; touchState.right=false; });
+
+function handlePointerMove(e){
+  // compute local x within element
+  const rect = leftStick.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  if(x < rect.width/2 - 8){ touchState.left = true; touchState.right = false; }
+  else { touchState.left = false; touchState.right = true; }
+}
+
+// jump button
+jumpBtn.addEventListener('pointerdown', e => { e.preventDefault(); touchState.jump = true; jumpBtn.classList.add('active'); });
+jumpBtn.addEventListener('pointerup', e => { touchState.jump = false; jumpBtn.classList.remove('active'); });
+jumpBtn.addEventListener('pointercancel', e => { touchState.jump = false; jumpBtn.classList.remove('active'); });
+
+// keyboard
+const keyMap = {};
+window.addEventListener('keydown', e => {
+  keyMap[e.key] = true;
+  if(e.key === 'p') paused = !paused;
+});
+window.addEventListener('keyup', e => { keyMap[e.key] = false; });
+
+// ==== Game Loop ====
+let last = now();
+function loop(){
+  const t = now();
+  let dt = t - last;
+  dt = Math.min(0.033, dt);
+  last = t;
+  if(running && !paused){
+    // input -> apply acceleration
+    let move = 0;
+    if(keyMap['ArrowLeft'] || keyMap['a'] || touchState.left) move -= 1;
+    if(keyMap['ArrowRight'] || keyMap['d'] || touchState.right) move += 1;
+
+    // smooth acceleration
+    const targetVx = move * player.speed;
+    player.vx += (targetVx - player.vx) * (player.onGround ? 0.18 : 0.08);
+
+    // jump
+    const wantJump = (keyMap[' '] || keyMap['w'] || touchState.jump);
+    if(wantJump && player.onGround){
+      player.vy = -player.jumpSpeed;
+      player.onGround = false;
+      touchState.jump = false;
+      spawnParticles(player.x + player.w/2, player.y + player.h, 12, '#fff');
+      beep(520,0.08,'sine',0.08);
+    }
+
+    // small friction
+    if(player.onGround) player.vx *= 0.99;
+
+    physics(dt);
+    // update timer UI
+    document.getElementById('time').innerText = Math.floor(now() - levelStartTime);
+  }
+  // update particles physics optionally
+  // render
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// ==== UI helpers ====
+function showMessage(txt, ms=1000){
+  const m = document.getElementById('msg');
+  m.innerText = txt; m.style.display = 'block';
+  setTimeout(()=>{ m.style.display = 'none'; }, ms);
+}
+
+function playText(txt, speed=0.05){
+  // show as temporary message + small beep
+  showMessage(txt, 900);
+  beep(880,0.05,'sine',0.06);
+}
+
+// ==== Drawing helpers ====
+function roundRect(ctx,x,y,w,h,r,fill,stroke){
+  if(typeof r === 'number') r = {tl:r,tr:r,br:r,bl:r};
+  ctx.beginPath();
+  ctx.moveTo(x + r.tl, y);
+  ctx.lineTo(x + w - r.tr, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r.tr);
+  ctx.lineTo(x + w, y + h - r.br);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r.br, y + h);
+  ctx.lineTo(x + r.bl, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r.bl);
+  ctx.lineTo(x, y + r.tl);
+  ctx.quadraticCurveTo(x, y, x + r.tl, y);
+  ctx.closePath();
+  if(fill) ctx.fill();
+  if(stroke) ctx.stroke();
+}
+function ellipse(ctx,x,y,rx,ry, color){
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.ellipse(x,y,rx,ry,0,0,Math.PI*2);
+  ctx.fill();
+}
+
+// ==== Start / controls binding ====
+document.getElementById('startBtn').addEventListener('click', ()=>{ initAudio(); startGame(); hideStart(); });
+document.getElementById('noAudioBtn').addEventListener('click', ()=>{ hideStart(); startGame(); });
+
+function hideStart(){ document.getElementById('startOverlay').style.display = 'none'; }
+
+function startGame(){
+  loadLevel(0);
+  running = true;
+  last = now();
+  requestAnimationFrame(loop);
+  // play intro ping
+  if(soundsEnabled) beep(660,0.08,'sine',0.08);
+}
+
+// pause/resume via playBtn (reuse as pause/resume)
+const playBtn = document.getElementById('playBtn');
+playBtn && playBtn.addEventListener('click', ()=>{
+  paused = !paused; playBtn.textContent = paused ? 'Resume' : 'Pause';
+});
+
+// performance buttons (not shown visually here but kept for extension)
+document.getElementById('lowPerf').addEventListener('click', ()=>{ /* not used here */ }, false);
+
+// ==== Initialize UI battery ====
+document.getElementById('score').innerText = score;
+document.getElementById('lives').innerText = lives;
+document.getElementById('levelNum').innerText = levelIndex+1;
+
+// small helpers for saving/loading (not used right now)
+function resetToLevel(n){ levelIndex=n; loadLevel(n); }
+
+// Pre-spawn an initial subtle particle field for visual polish
+for(let i=0;i<60;i++) spawnParticles(rand(10,WIDTH-10), rand(10,HEIGHT-40), 1, '#ffffff18');
+
+// Extra: Clicking canvas near top-right toggles debug (not shown)
+canvas.addEventListener('click', (e)=>{ /* reserved */ });
+
+// Expose for debugging in console
+window.Skybound = { loadLevel, spawnParticles, getState: ()=>({score,lives,levelIndex}) };
+
+</script>
+</body>
+</html>
